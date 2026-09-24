@@ -171,6 +171,7 @@ const api = createApiClient({
 | `heartbeatInterval` | `number`                   | `20000`       | Ping interval (ms)                         |
 | `reconnectDelay`    | `number`                   | `3000`        | Delay before reconnect attempt (ms)        |
 | `autoReconnect`     | `boolean`                  | `true`        | Auto-reconnect on disconnect               |
+| `rejectOnDisconnect` | `boolean`                | `false`       | Reject in-flight sends with `{ code: 'connection_lost' }` when their socket closes (≥ 0.3.2) |
 | `isServer`          | `boolean \| () => boolean` | `false`       | Returns safe no-op stub when true          |
 | `isNativePlatform`  | `boolean \| () => boolean` | `false`       | Suppresses browser-only notifications      |
 

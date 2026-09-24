@@ -162,6 +162,15 @@ export interface WsClientConfig {
   autoReconnect?: boolean
 
   /**
+   * Reject a `send()` whose socket closes before the server answered, with
+   * `{ message, code: 'connection_lost' }`, instead of leaving the Promise
+   * pending forever. Sends still waiting to be written (queued while
+   * disconnected) are unaffected — they go out after the reconnect.
+   * Default: `false` (pre-0.3.2 behaviour).
+   */
+  rejectOnDisconnect?: boolean
+
+  /**
    * Show connection lost/restored notifications.
    * Set to `false` on native mobile apps where a toast overlay may be unwanted.
    * Default: `true`

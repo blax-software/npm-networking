@@ -15,6 +15,13 @@ interface WsSocket extends WebSocket {
   socket_id?: string
 }
 
+/** A send written to a socket, tracked for `rejectOnDisconnect`. */
+interface InflightSend {
+  socket: WsSocket | null
+  fail: ((err: { message: string; code: string }) => void) | null
+  lost: { message: string; code: string } | null
+}
+
 export interface WsChannel {
   name: string
   is_established: boolean
@@ -195,6 +202,16 @@ class WsClientImpl extends EventTarget implements WsClient {
   // Connect promise coalescing
   private _connectPromise: Promise<WsSocket | void> | null = null
 
+  // A connect() that landed on the reconnect throttle is retried when the
+  // throttle window opens (instead of being dropped).
+  private _deferredConnectTimer: ReturnType<typeof setTimeout> | null = null
+  // Auto-reconnect scheduled by a close; destroy() cancels it.
+  private _reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+  // rejectOnDisconnect: sends written to a socket, keyed by that socket.
+  private _inflight = new Set<InflightSend>()
+  private _payloadSend = new WeakMap<object, InflightSend>()
+
   constructor(config: WsClientConfig, createRef: CreateRefFn) {
     super()
     this._config = {
@@ -266,12 +283,13 @@ class WsClientImpl extends EventTarget implements WsClient {
 
   ensureConnected(): Promise<void> {
     if (this.socket?.socket_id && this.is_opened.value) return Promise.resolve()
-    if (!this._connectedPromise) {
-      this._connectedPromise = new Promise<void>((r) => {
-        this._connectedResolve = r
-      })
-      this.connect().catch(() => {})
-    }
+    // One waiter per outage. It is resolved by whichever connection attempt
+    // succeeds next — a failed attempt must not orphan it (that left every
+    // send queued behind a failed first connect hanging forever).
+    this._connectedPromise ??= new Promise<void>((r) => {
+      this._connectedResolve = r
+    })
+    this.connect().catch(() => {})
     return this._connectedPromise
   }
 
@@ -302,8 +320,10 @@ class WsClientImpl extends EventTarget implements WsClient {
     if (this._connectPromise) return this._connectPromise
 
     const throttle = this._config.reconnectThrottle ?? 3000
-    if (this.last_reconnect_try && Date.now() - this.last_reconnect_try < throttle) {
-      console.log('[ws] Reconnect too fast, skipping')
+    const sinceLast = Date.now() - this.last_reconnect_try
+    if (this.last_reconnect_try && sinceLast < throttle) {
+      console.log('[ws] Reconnect too fast, deferring')
+      this._deferConnect(throttle - sinceLast)
       return
     }
 
@@ -336,20 +356,33 @@ class WsClientImpl extends EventTarget implements WsClient {
       const socket = this.socket!
 
       socket.addEventListener('error', () => {
-        this.is_connecting_socket.value = false
-        this._connectPromise = null
+        // A replaced (connect(true)) or destroyed socket must not touch the
+        // live connection's state.
+        if (this.socket === socket) {
+          this.is_connecting_socket.value = false
+          this._connectPromise = null
+        }
         reject(new Error('WebSocket error'))
       })
 
       socket.addEventListener('close', () => {
+        this._failInflight(socket)
+
+        // Stale socket (replaced by connect(true), or destroy()ed): its late
+        // close must not wipe the live socket or schedule a reconnect.
+        if (this.socket !== socket) {
+          reject(new Error('Socket closed'))
+          return
+        }
+
         this.channels = []
         this.is_connecting_socket.value = false
         this.is_opened.value = false
         this.is_setup.value = false
         this.socket = null
         this._connectPromise = null
-        this._connectedPromise = null
-        this._connectedResolve = null
+        // Keep _connectedPromise / _connectedResolve: callers waiting in
+        // ensureConnected() are resolved by the next successful connection.
         this.is_after_lost_connection.value = true
 
         if (this._shouldNotify()) {
@@ -362,7 +395,11 @@ class WsClientImpl extends EventTarget implements WsClient {
         if (this._appReady && this._config.autoReconnect !== false) {
           const delay = this._config.reconnectDelay ?? 3000
           this._config.onConnectionStateChange?.('reconnecting')
-          setTimeout(() => this.connect().catch(() => {}), delay)
+          if (this._reconnectTimer) clearTimeout(this._reconnectTimer)
+          this._reconnectTimer = setTimeout(() => {
+            this._reconnectTimer = null
+            this.connect().catch(() => {})
+          }, delay)
         }
 
         reject(new Error('Socket closed'))
@@ -400,11 +437,14 @@ class WsClientImpl extends EventTarget implements WsClient {
 
         if (msg?.event === 'websocket.connection_established') {
           const data = JSON.parse(msg.data)
-          if (data?.socket_id && this.socket) {
+          if (data?.socket_id && this.socket === socket) {
             this.socket.socket_id = data.socket_id
             this.is_connecting_socket.value = false
             resolve(this.socket)
-            this._connectedResolve?.()
+            const waiting = this._connectedResolve
+            this._connectedPromise = null
+            this._connectedResolve = null
+            waiting?.()
             // Proactively establish the default channel
             this.channel()
             this._workSendQueue()
@@ -445,6 +485,8 @@ class WsClientImpl extends EventTarget implements WsClient {
     for (const payload of queue) {
       await this.channel(payload.channel)
       this.socket?.send(JSON.stringify(payload))
+      const tracked = this._payloadSend.get(payload)
+      if (tracked) tracked.socket = this.socket
     }
   }
 
@@ -478,20 +520,37 @@ class WsClientImpl extends EventTarget implements WsClient {
 
     const payload = { event: sendingevent, data, channel: channel_name }
 
-    // Ensure the target channel is subscribed
-    if (channel_name && !_isProtocolEvent(event)) {
-      await this.channel(channel_name)
+    // rejectOnDisconnect: remember which socket this send went out on, so a
+    // close of that socket rejects it instead of leaving it pending forever.
+    const tracked: InflightSend | null =
+      this._config.rejectOnDisconnect === true && !_isProtocolEvent(event)
+        ? { socket: null, fail: null, lost: null }
+        : null
+    if (tracked) {
+      this._inflight.add(tracked)
+      this._payloadSend.set(payload, tracked)
     }
 
-    // Send or queue
-    if (this.is_opened.value && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(payload))
-    } else {
-      this.send_queue.push(payload)
-    }
+    try {
+      // Ensure the target channel is subscribed
+      if (channel_name && !_isProtocolEvent(event)) {
+        await this.channel(channel_name)
+      }
 
-    await this.connect()
-    if (!this.socket) throw new Error('Socket not connected')
+      // Send or queue
+      if (this.is_opened.value && this.socket?.readyState === WebSocket.OPEN) {
+        this.socket.send(JSON.stringify(payload))
+        if (tracked) tracked.socket = this.socket
+      } else {
+        this.send_queue.push(payload)
+      }
+
+      await this.connect()
+      if (!this.socket) throw new Error('Socket not connected')
+    } catch (error) {
+      if (tracked) this._inflight.delete(tracked)
+      throw error
+    }
 
     const startTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now()
@@ -501,6 +560,7 @@ class WsClientImpl extends EventTarget implements WsClient {
         this.removeEventListener(sendingevent + ':progress', handler)
         this.removeEventListener(sendingevent + ':error', handler)
         this.removeEventListener(sendingevent + ':response', handler)
+        if (tracked) this._inflight.delete(tracked)
       }
 
       const handler = (m: any) => {
@@ -542,6 +602,15 @@ class WsClientImpl extends EventTarget implements WsClient {
       this.addEventListener(sendingevent + ':progress', handler)
       this.addEventListener(sendingevent + ':error', handler)
       this.addEventListener(sendingevent + ':response', handler)
+
+      if (tracked) {
+        tracked.fail = (err) => {
+          cleanup()
+          reject(err)
+        }
+        // The socket already closed between writing and waiting.
+        if (tracked.lost) tracked.fail(tracked.lost)
+      }
     }).catch((error: any) => {
       // If the server dropped our subscription, re-establish and retry once
       if (
@@ -560,6 +629,29 @@ class WsClientImpl extends EventTarget implements WsClient {
       }
       throw error
     }) as Promise<T>
+  }
+
+  /** Retry a throttled connect() once the throttle window has passed. */
+  private _deferConnect(ms: number): void {
+    if (this._deferredConnectTimer) return
+    this._deferredConnectTimer = setTimeout(() => {
+      this._deferredConnectTimer = null
+      if (!this.socket && !this._connectPromise) this.connect().catch(() => {})
+    }, Math.max(0, ms) + 5)
+  }
+
+  /** rejectOnDisconnect: reject every send that went out on `socket`. */
+  private _failInflight(socket: WsSocket): void {
+    for (const entry of [...this._inflight]) {
+      if (entry.socket !== socket) continue
+      this._inflight.delete(entry)
+      const err = {
+        message: this._t('websocket.requestlost', 'The connection was lost before the server answered.'),
+        code: 'connection_lost',
+      }
+      if (entry.fail) entry.fail(err)
+      else entry.lost = err
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -607,6 +699,10 @@ class WsClientImpl extends EventTarget implements WsClient {
   destroy(): void {
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = null
+    if (this._deferredConnectTimer) clearTimeout(this._deferredConnectTimer)
+    this._deferredConnectTimer = null
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer)
+    this._reconnectTimer = null
     if (this.socket) {
       try {
         this.socket.close()

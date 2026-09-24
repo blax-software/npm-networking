@@ -80,6 +80,10 @@ ws.send('listening.generate', {}, null, (p) => {
 - **No client-side timeout.** If the backend never emits `<event>:response`/`:error`/`:timeout`,
   the Promise **hangs forever**. Make sure the handler always replies (return a value, or
   `$this->success/error`, or throw).
+- **Connection lost mid-request.** A send already written to a socket that then closes stays
+  pending by default. Set `rejectOnDisconnect: true` (≥ 0.3.2) to have it reject with
+  `{ message, code: 'connection_lost' }` instead. Sends still queued while disconnected are
+  unaffected — they go out after the reconnect.
 - **The reject value is `msg.data`**, not an `Error`. Read `e?.message || e?.error`.
 - **`setAppReady()` gate** — see §3. Forget it and *every* non-protocol `send()` hangs.
 - `data` must be an object. Arrays in params get comma-joined by `serializeParams`; encode
@@ -150,13 +154,19 @@ ws.destroy()            // full teardown
 > internal `_appReadyPromise` **forever**, and auto-reconnect-on-close won't fire.
 > `createFromNuxtConfig()` calls it for you. A hand-rolled `createVueWsClient` singleton **must**
 > call it once at startup, **after** the bearer/auth is set but **before** any feature `send()`.
-> (LATC does this in `app.vue` after `Promise.race([... ws.connect()], 4s cap)`.)
+> Call it **before** (not after awaiting) the first `ws.connect()`: it also arms
+> auto-reconnect, so a failed first attempt is retried. Before 0.3.2, sends queued behind a
+> failed first connect hung forever (blank page until reload); 0.3.2 resolves them on the
+> next successful connection.
 
 Feature code should **not** call `connect()`/`setAppReady()` — that's the app bootstrap's job, exactly once.
 
 Reconnect/heartbeat are built in (don't reinvent): `connect()` throttles via `reconnectThrottle`
-(3000ms — bypass for an immediate reconnect by setting `ws.last_reconnect_try = 0`), heartbeat ping
+(3000ms — bypass for an immediate reconnect by setting `ws.last_reconnect_try = 0`; since 0.3.2 a
+throttled call is retried when the window opens instead of being dropped), heartbeat ping
 every `heartbeatInterval` (20000ms), auto-reconnect after `reconnectDelay` on close when app-ready.
+`connect(true)` replaces the socket; the old socket's late close no longer clobbers the new one,
+and `destroy()` cancels a pending auto-reconnect (both fixed in 0.3.2).
 
 ---
 
@@ -215,6 +225,7 @@ const ws = createWsClient({ url, getAuthToken: () => api.bearerToken })   // ✅
 - [ ] Use the app's exported `ws` singleton — never call a factory twice.
 - [ ] `setAppReady()` must run once at startup or every `send()` hangs.
 - [ ] `send()` has **no timeout** — a non-replying backend hangs the Promise.
+- [ ] A send in flight when the socket drops stays pending unless `rejectOnDisconnect: true`.
 - [ ] `send()` resolves the **unwrapped** payload (not `{ data }`); rejects with `msg.data` (not an Error).
 - [ ] Streaming = the 4th `progress` arg of `send()`. Don't hand-wire `:progress` listeners.
 - [ ] In components prefer `listenWhileMounted` (auto-teardown + channel filter).
