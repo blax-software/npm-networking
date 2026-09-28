@@ -15,6 +15,7 @@ export type {
   HttpRequestConfig,
   ApiClientConfig,
   WsClientConfig,
+  WsSendOptions,
   ReactiveRef,
   CreateRefFn,
 } from './types'

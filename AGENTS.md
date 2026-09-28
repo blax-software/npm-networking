@@ -77,9 +77,12 @@ ws.send('listening.generate', {}, null, (p) => {
 ```
 
 ⚠️ **Footguns:**
-- **No client-side timeout.** If the backend never emits `<event>:response`/`:error`/`:timeout`,
+- **No client-side timeout by default.** If the backend never emits `<event>:response`/`:error`/`:timeout`,
   the Promise **hangs forever**. Make sure the handler always replies (return a value, or
-  `$this->success/error`, or throw).
+  `$this->success/error`, or throw). Set `sendTimeout` (ms, ≥ 0.3.3) to reject unanswered
+  sends with `{ message, code: 'timeout' }`, or bound one call with
+  `send(event, data, channel, { timeout, progress })`. A send that times out before it was
+  written is dropped, not sent late. `timeout: 0` opts one call out of the default.
 - **Connection lost mid-request.** A send already written to a socket that then closes stays
   pending by default. Set `rejectOnDisconnect: true` (≥ 0.3.2) to have it reject with
   `{ message, code: 'connection_lost' }` instead. Sends still queued while disconnected are
@@ -224,10 +227,10 @@ const ws = createWsClient({ url, getAuthToken: () => api.bearerToken })   // ✅
 
 - [ ] Use the app's exported `ws` singleton — never call a factory twice.
 - [ ] `setAppReady()` must run once at startup or every `send()` hangs.
-- [ ] `send()` has **no timeout** — a non-replying backend hangs the Promise.
+- [ ] `send()` has **no timeout** unless `sendTimeout` or a per-call `{ timeout }` is set — otherwise a non-replying backend hangs the Promise.
 - [ ] A send in flight when the socket drops stays pending unless `rejectOnDisconnect: true`.
 - [ ] `send()` resolves the **unwrapped** payload (not `{ data }`); rejects with `msg.data` (not an Error).
-- [ ] Streaming = the 4th `progress` arg of `send()`. Don't hand-wire `:progress` listeners.
+- [ ] Streaming = the 4th `progress` arg of `send()` (a callback, or `{ progress, timeout }`). Don't hand-wire `:progress` listeners.
 - [ ] In components prefer `listenWhileMounted` (auto-teardown + channel filter).
 - [ ] `listen()` channel filter is strict; `null` → `'websocket'`. Match the server's channel.
 - [ ] Reactive refs need the `/vue` or `/nuxt` factory; always read `.value`.

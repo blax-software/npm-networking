@@ -15,6 +15,8 @@ class FakeWS extends EventTarget {
   static sockets = []
   /** event name → false to never answer it. */
   static answer = {}
+  /** event name → progress payload streamed before the response. */
+  static progress = {}
 
   constructor(url) {
     super()
@@ -44,6 +46,7 @@ class FakeWS extends EventTarget {
       if (msg.event === 'websocket.subscribe') {
         this.push({ event: 'websocket.subscribe:response', data: { channel: msg.data.channel }, channel: msg.data.channel })
       } else {
+        if (FakeWS.progress[base]) this.push({ event: msg.event + ':progress', data: FakeWS.progress[base], channel: msg.channel })
         this.push({ event: msg.event + ':response', data: { ok: true, via: this.index }, channel: msg.channel })
       }
     }, 2)
@@ -74,6 +77,7 @@ beforeEach(() => {
   FakeWS.plan = []
   FakeWS.sockets = []
   FakeWS.answer = {}
+  FakeWS.progress = {}
   globalThis.WebSocket = FakeWS
 })
 
@@ -211,4 +215,50 @@ test('destroy() cancels an auto-reconnect that a drop had already scheduled', as
   ws.destroy()
   await sleep(80)
   assert.equal(FakeWS.sockets.length, 1, 'no reconnect after destroy()')
+})
+
+test('sendTimeout: an unanswered send rejects with code timeout; answered sends are unaffected', async () => {
+  FakeWS.answer = { 'slow.call': false }
+  const ws = client({ sendTimeout: 50 })
+  ws.setAppReady()
+  assert.deepEqual(await within(ws.send('dash.index')), { ok: true, via: 0 })
+  const r = await within(ws.send('slow.call').then(() => 'RESOLVED', (e) => e))
+  assert.equal(r?.code, 'timeout')
+  assert.ok(typeof r?.message === 'string' && r.message.length > 0)
+  assert.deepEqual(await within(ws.send('dash.index')), { ok: true, via: 0 })
+})
+
+test('sendTimeout: a per-call timeout works without a client default, and timeout 0 opts out', async () => {
+  FakeWS.answer = { 'slow.call': false }
+  const plain = client()
+  plain.setAppReady()
+  const r = await within(plain.send('slow.call', {}, null, { timeout: 30 }).then(() => 'RESOLVED', (e) => e))
+  assert.equal(r?.code, 'timeout')
+
+  const bounded = client({ sendTimeout: 30 })
+  bounded.setAppReady()
+  assert.equal(await within(bounded.send('slow.call', {}, null, { timeout: 0 }), 150), 'PENDING')
+})
+
+test('sendTimeout: a send that timed out before it was written never goes out after the reconnect', async () => {
+  const ws = client({ sendTimeout: 10 })
+  ws.setAppReady()
+  await within(ws.send('dash.index'))
+  FakeWS.sockets[0].drop()
+  const r = await within(ws.send('late.call').then(() => 'RESOLVED', (e) => e))
+  assert.equal(r?.code, 'timeout')
+  await sleep(150)
+  assert.ok(FakeWS.sockets.length >= 2, 'the client reconnected')
+  const written = FakeWS.sockets.flatMap((s) => s.sent).some((m) => String(m.event).startsWith('late.call'))
+  assert.equal(written, false, 'the timed-out send was not written late')
+})
+
+test('progress: the 4th argument still takes a callback, or { progress }', async () => {
+  FakeWS.progress = { 'stream.call': { step: 1 } }
+  const ws = client()
+  ws.setAppReady()
+  const seen = []
+  await within(ws.send('stream.call', {}, null, (d) => seen.push(['fn', d])))
+  await within(ws.send('stream.call', {}, null, { progress: (d) => seen.push(['opt', d]), timeout: 500 }))
+  assert.deepEqual(seen, [['fn', { step: 1 }], ['opt', { step: 1 }]])
 })

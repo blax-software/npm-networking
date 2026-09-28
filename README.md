@@ -172,6 +172,7 @@ const api = createApiClient({
 | `reconnectDelay`    | `number`                   | `3000`        | Delay before reconnect attempt (ms)        |
 | `autoReconnect`     | `boolean`                  | `true`        | Auto-reconnect on disconnect               |
 | `rejectOnDisconnect` | `boolean`                | `false`       | Reject in-flight sends with `{ code: 'connection_lost' }` when their socket closes (≥ 0.3.2) |
+| `sendTimeout`        | `number` (ms)            | `0` (off)     | Reject sends the server has not answered in time with `{ code: 'timeout' }`; per call: `send(e, d, ch, { timeout })` (≥ 0.3.3) |
 | `isServer`          | `boolean \| () => boolean` | `false`       | Returns safe no-op stub when true          |
 | `isNativePlatform`  | `boolean \| () => boolean` | `false`       | Suppresses browser-only notifications      |
 
@@ -180,7 +181,7 @@ const api = createApiClient({
 | Method                                    | Returns                      | Description                              |
 |-------------------------------------------|------------------------------|------------------------------------------|
 | `connect(force?)`                         | `Promise<WebSocket \| void>` | Open socket connection                   |
-| `send(event, data?, channel?, progress?)` | `Promise<T>`                 | Send event, await response               |
+| `send(event, data?, channel?, progress?)` | `Promise<T>`                 | Send event, await response. `progress` is a callback or `{ progress, timeout }` |
 | `listen(event, channel, callback)`        | `() => void`                 | Listen for event, returns unsubscribe fn |
 | `listenOnce(event, channel?)`             | `Promise<any>`               | Resolve on next occurrence               |
 | `setAppReady()`                           | `void`                       | Unblock gated `send()` calls             |

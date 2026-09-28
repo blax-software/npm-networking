@@ -1,5 +1,6 @@
 import type {
   WsClientConfig,
+  WsSendOptions,
   NotifyFn,
   TranslateFn,
   ReactiveRef,
@@ -13,6 +14,13 @@ import { plainRef } from './types'
 
 interface WsSocket extends WebSocket {
   socket_id?: string
+}
+
+/** Links a `sendTimeout` deadline to the send it bounds. */
+interface SendControl {
+  timedOut: boolean
+  /** Drops the queued payload and removes the response listeners. */
+  cancel: (() => void) | null
 }
 
 /** A send written to a socket, tracked for `rejectOnDisconnect`. */
@@ -46,11 +54,12 @@ export interface WsClient {
   connect(force_reset?: boolean): Promise<WsSocket | void>
   ensureConnected(): Promise<void>
   channel(channel_name?: string | null): Promise<WsChannel | undefined>
+  /** The 4th argument is a progress callback, or `{ progress, timeout }`. */
   send<T = any>(
     event: string,
     data?: object,
     channel_name?: string | null,
-    progress?: (data: any) => void,
+    progress?: ((data: any) => void) | WsSendOptions,
   ): Promise<T>
   unsubscribe(channel_name?: string | null): Promise<boolean>
 
@@ -211,6 +220,8 @@ class WsClientImpl extends EventTarget implements WsClient {
   // rejectOnDisconnect: sends written to a socket, keyed by that socket.
   private _inflight = new Set<InflightSend>()
   private _payloadSend = new WeakMap<object, InflightSend>()
+  // sendTimeout: queued payloads whose send already timed out; never written.
+  private _timedOutPayloads = new WeakSet<object>()
 
   constructor(config: WsClientConfig, createRef: CreateRefFn) {
     super()
@@ -483,7 +494,9 @@ class WsClientImpl extends EventTarget implements WsClient {
     const queue = this.send_queue
     this.send_queue = []
     for (const payload of queue) {
+      if (this._timedOutPayloads.has(payload)) continue
       await this.channel(payload.channel)
+      if (this._timedOutPayloads.has(payload)) continue
       this.socket?.send(JSON.stringify(payload))
       const tracked = this._payloadSend.get(payload)
       if (tracked) tracked.socket = this.socket
@@ -498,8 +511,40 @@ class WsClientImpl extends EventTarget implements WsClient {
     event: string,
     data: object = {},
     channel_name: string | null = null,
-    progress?: (data: any) => void,
-    _retryOnSubscriptionLost = true,
+    progress?: ((data: any) => void) | WsSendOptions,
+  ): Promise<T> {
+    const opts: WsSendOptions = typeof progress === 'function' ? { progress } : (progress ?? {})
+    const timeout = opts.timeout ?? this._config.sendTimeout ?? 0
+    if (!(timeout > 0) || _isProtocolEvent(event)) {
+      return this._send<T>(event, data, channel_name, opts.progress, true, null)
+    }
+
+    const ctl: SendControl = { timedOut: false, cancel: null }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctl.timedOut = true
+        ctl.cancel?.()
+        reject({
+          message: this._t('websocket.requesttimeout', 'The server did not answer in time.'),
+          code: 'timeout',
+        })
+      }, timeout)
+    })
+
+    return Promise.race([
+      this._send<T>(event, data, channel_name, opts.progress, true, ctl),
+      deadline,
+    ]).finally(() => clearTimeout(timer))
+  }
+
+  private async _send<T = any>(
+    event: string,
+    data: object,
+    channel_name: string | null,
+    progress: ((data: any) => void) | undefined,
+    _retryOnSubscriptionLost: boolean,
+    ctl: SendControl | null,
   ): Promise<T> {
     // Gate non-protocol events until app signals readiness
     if (!this._appReady && !_isProtocolEvent(event)) {
@@ -531,11 +576,21 @@ class WsClientImpl extends EventTarget implements WsClient {
       this._payloadSend.set(payload, tracked)
     }
 
+    // sendTimeout: a payload still sitting in the send queue is never written.
+    const dropQueued = () => {
+      this._timedOutPayloads.add(payload)
+      if (tracked) this._inflight.delete(tracked)
+    }
+    if (ctl) ctl.cancel = dropQueued
+
     try {
       // Ensure the target channel is subscribed
       if (channel_name && !_isProtocolEvent(event)) {
         await this.channel(channel_name)
       }
+
+      // The caller gave up while the channel was being established.
+      if (ctl?.timedOut) throw new Error('Send timed out before it was written')
 
       // Send or queue
       if (this.is_opened.value && this.socket?.readyState === WebSocket.OPEN) {
@@ -603,6 +658,15 @@ class WsClientImpl extends EventTarget implements WsClient {
       this.addEventListener(sendingevent + ':error', handler)
       this.addEventListener(sendingevent + ':response', handler)
 
+      // sendTimeout: stop listening once the caller has given up.
+      if (ctl) {
+        ctl.cancel = () => {
+          dropQueued()
+          cleanup()
+        }
+        if (ctl.timedOut) ctl.cancel()
+      }
+
       if (tracked) {
         tracked.fail = (err) => {
           cleanup()
@@ -625,7 +689,7 @@ class WsClientImpl extends EventTarget implements WsClient {
           ch._establishPromise = null
         }
         console.log('[ws] Re-establishing channel after subscription loss')
-        return this.send<T>(event, data, channel_name, progress, false)
+        return this._send<T>(event, data, channel_name, progress, false, ctl)
       }
       throw error
     }) as Promise<T>

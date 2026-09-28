@@ -171,6 +171,16 @@ export interface WsClientConfig {
   rejectOnDisconnect?: boolean
 
   /**
+   * Reject a `send()` the server has not answered within this many ms, with
+   * `{ message, code: 'timeout' }`. The clock starts at the call, so a send
+   * stuck waiting for the connection or its channel times out too; one that
+   * was never written is dropped instead of going out late. Override per call
+   * with `send(event, data, channel, { timeout })`. Protocol events
+   * (`websocket.*`) never time out. Default: `0` (off, wait forever).
+   */
+  sendTimeout?: number
+
+  /**
    * Show connection lost/restored notifications.
    * Set to `false` on native mobile apps where a toast overlay may be unwanted.
    * Default: `true`
@@ -188,6 +198,14 @@ export interface WsClientConfig {
 
   /** Fired when connection state changes. */
   onConnectionStateChange?: (state: 'connecting' | 'connected' | 'disconnected' | 'reconnecting') => void
+}
+
+/** Per-call options for `WsClient.send()`, passed in place of the progress callback. */
+export interface WsSendOptions {
+  /** Called for each `:progress` frame the server streams before the response. */
+  progress?: (data: any) => void
+  /** Overrides `sendTimeout` for this call, in ms. `0` waits forever. */
+  timeout?: number
 }
 
 // ---------------------------------------------------------------------------
