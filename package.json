@@ -77,6 +77,6 @@
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "https://github.com/blax-software/npm-networking.git"
+        "url": "git+https://github.com/blax-software/npm-networking.git"
     }
 }
