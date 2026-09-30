@@ -1,6 +1,6 @@
 {
     "name": "@blax-software/networking",
-    "version": "0.3.3",
+    "version": "0.4.0",
     "description": "Plug-and-play API + WebSocket client. Framework-agnostic core with optional Vue, Nuxt, and React bindings.",
     "type": "module",
     "main": "./dist/index.cjs",
@@ -26,8 +26,14 @@
             "types": "./dist/api-axios.d.ts",
             "import": "./dist/api-axios.js",
             "require": "./dist/api-axios.cjs"
+        },
+        "./i18n": {
+            "types": "./dist/i18n.d.ts",
+            "import": "./dist/i18n.js",
+            "require": "./dist/i18n.cjs"
         }
     },
+    "blax-i18n": "./dist/i18n.js",
     "files": [
         "dist",
         "AGENTS.md"

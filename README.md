@@ -166,7 +166,7 @@ const api = createApiClient({
 | `url`               | `string \| () => string`   | **required**  | Full WebSocket URL                         |
 | `getAuthToken`      | `() => string \| null`     | —             | Auth token getter for channel subscription |
 | `notify`            | `NotifyFn`                 | —             | Connection state notifications             |
-| `translate`         | `TranslateFn`              | —             | Translation function for notification text |
+| `translate`         | `TranslateFn`              | —             | Translation function for notification text. A result equal to the key counts as missing, and the English fallback shows (≥ 0.4.0) |
 | `defaultChannel`    | `string`                   | `'websocket'` | Default channel name                       |
 | `heartbeatInterval` | `number`                   | `20000`       | Ping interval (ms)                         |
 | `reconnectDelay`    | `number`                   | `3000`        | Delay before reconnect attempt (ms)        |
@@ -196,6 +196,24 @@ const api = createApiClient({
 | `is_setup`                 | `ReactiveRef<boolean>` | Default channel established |
 | `is_connecting_socket`     | `ReactiveRef<boolean>` | Connection in progress      |
 | `is_after_lost_connection` | `ReactiveRef<boolean>` | Had a connection loss       |
+
+## Translations
+
+The client's own texts (connection lost/restored, request timeout/lost) use the keys
+`websocket.connectionlost`, `websocket.connectionrestored`, `websocket.requesttimeout` and
+`websocket.requestlost`, looked up through `translate`. The package ships them in en, de, es, fr,
+it, ja, nl, pl, tr and uk as `@blax-software/networking/i18n`, and registers that module through
+the `"blax-i18n"` field of its package.json, so an app built with
+[`@blax-software/i18n`](https://www.npmjs.com/package/@blax-software/i18n) picks them up with
+`blax-i18n build --packages auto`. Apps that merge messages at runtime pass it in themselves:
+
+```ts
+import networking from '@blax-software/networking/i18n'
+mergeMessages(locales, pages, { packages: [networking] })
+```
+
+Then wire `translate` to your i18n instance, e.g. `translate: (key) => i18n.global.t(key)`.
+An app string with the same key overrides the shipped one.
 
 ## Storage Adapters
 

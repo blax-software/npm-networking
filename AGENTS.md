@@ -235,6 +235,7 @@ const ws = createWsClient({ url, getAuthToken: () => api.bearerToken })   // ✅
 - [ ] `listen()` channel filter is strict; `null` → `'websocket'`. Match the server's channel.
 - [ ] Reactive refs need the `/vue` or `/nuxt` factory; always read `.value`.
 - [ ] SSR: guard with `!import.meta.server && ws.is_setup.value`, fall back to `api.get`.
+- [ ] Toast texts come from `translate("websocket.*")`; ship-with-the-package strings live in `src/i18n.ts` (registered via the `"blax-i18n"` package.json field). A new `_t()` key needs an entry there in every locale — `npm test` fails otherwise.
 - [ ] `ApiClient`: `bearerToken` getter / `getBackendUrl()` / `setBearer(null)` — not the README's old names.
 
 ---
@@ -248,6 +249,7 @@ const ws = createWsClient({ url, getAuthToken: () => api.bearerToken })   // ✅
 | `createFromNuxtConfig` | `src/nuxt.ts` |
 | `ApiClient` verbs, bearer, `parseError/parseThen` | `src/api.ts` |
 | `WsClientConfig`, `ApiClientConfig` | `src/types.ts` |
+| Shipped `websocket.*` translations (`./i18n` export, `"blax-i18n"` field) | `src/i18n.ts` |
 
 **Backend counterpart:** the server side of this protocol (who emits `:progress`/`:response`/`:error`,
 `$this->progress`, `ws_broadcast`, channels) is documented in the `laravel-websockets` `AGENTS.md`.

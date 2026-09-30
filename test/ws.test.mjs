@@ -262,3 +262,37 @@ test('progress: the 4th argument still takes a callback, or { progress }', async
   await within(ws.send('stream.call', {}, null, { progress: (d) => seen.push(['opt', d]), timeout: 500 }))
   assert.deepEqual(seen, [['fn', { step: 1 }], ['opt', { step: 1 }]])
 })
+
+// ── Translations ────────────────────────────────────────────────────────────
+
+const toastsWith = async (translate) => {
+  const texts = []
+  const ws = client({ showConnectionNotifications: true, notify: (n) => texts.push(n.text), translate })
+  ws.setAppReady()
+  await within(ws.send('dash.index'))
+  ws.socket.drop()
+  await sleep(120) // lost → reconnect after reconnectDelay → restored
+  return texts
+}
+
+test('translate: a translator that echoes the key counts as missing, so the English fallback shows', async () => {
+  assert.deepEqual(await toastsWith((key) => key), ['Connection lost. Reconnecting…', 'Connection restored'])
+})
+
+test('translate: a real translation is used; null falls back', async () => {
+  assert.deepEqual(await toastsWith((key) => `T(${key})`), ['T(websocket.connectionlost)', 'T(websocket.connectionrestored)'])
+  assert.deepEqual(await toastsWith(() => null), ['Connection lost. Reconnecting…', 'Connection restored'])
+})
+
+test('i18n: the registered module ships every key the client asks for, in every locale', async () => {
+  const { readFileSync } = await import('node:fs')
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const { default: messages } = await import(new URL('../' + manifest['blax-i18n'], import.meta.url).href)
+  const src = readFileSync(new URL('../src/ws.ts', import.meta.url), 'utf8')
+  const asked = [...src.matchAll(/_t\('websocket\.(\w+)'/g)].map((m) => m[1]).sort()
+  assert.ok(asked.length >= 4)
+  for (const [locale, tree] of Object.entries(messages)) {
+    assert.deepEqual(Object.keys(tree.websocket).sort(), asked, `${locale} covers every key`)
+  }
+  assert.ok(Object.keys(messages).includes('en'))
+})

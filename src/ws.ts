@@ -272,10 +272,13 @@ class WsClientImpl extends EventTarget implements WsClient {
     return typeof u === 'function' ? u() : u
   }
 
+  // vue-i18n (and most i18n libs) return the key itself for a missing
+  // translation. Treat that as missing, so the user reads the English fallback
+  // instead of "websocket.connectionrestored".
   private _t(key: string, fallback: string): string {
     if (this._translate) {
       const result = this._translate(key)
-      if (result) return result
+      if (result && result !== key) return result
     }
     return fallback
   }

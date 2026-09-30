@@ -6,6 +6,7 @@ export default defineConfig({
     vue: 'src/vue.ts',
     nuxt: 'src/nuxt.ts',
     'api-axios': 'src/api-axios.ts',
+    i18n: 'src/i18n.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
