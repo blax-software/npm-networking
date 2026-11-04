@@ -227,6 +227,10 @@ const api1 = createApiClient({ serverUrl: '...', storage: browserStorage })
 const api2 = createApiClient({ serverUrl: '...', storage: memoryStorage() })
 ```
 
+## Maintainer
+
+Maintained by [Blax Software](https://www.blax.at/nuxt), a software practice in Austria. Bugs and pull requests go to this repository; for project work, write to office@blax.at.
+
 ## License
 
 MIT
