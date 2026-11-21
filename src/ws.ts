@@ -92,6 +92,16 @@ export interface WsClient {
 const _isProtocolEvent = (event: string): boolean =>
   /[.:](?:subscribe|unsubscribe|ping|pong)$/.test(event)
 
+/** JSON.parse, or undefined when the text is not JSON. */
+const _parseJson = (text: unknown): any => {
+  if (typeof text !== 'string') return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 // ---------------------------------------------------------------------------
 // SSR stub — safe no-op returned when isServer is true
 // ---------------------------------------------------------------------------
@@ -447,10 +457,16 @@ class WsClientImpl extends EventTarget implements WsClient {
       })
 
       socket.addEventListener('message', (raw) => {
-        const msg = JSON.parse(raw.data)
+        // A frame that is not JSON (cut off on the way, or not from our server) is
+        // dropped. JSON.parse threw it out of this listener as an uncaught error.
+        const msg = _parseJson(raw.data)
+        if (!msg || typeof msg !== 'object') {
+          console.warn('[blax-networking] Dropped a WebSocket frame that is not JSON')
+          return
+        }
 
-        if (msg?.event === 'websocket.connection_established') {
-          const data = JSON.parse(msg.data)
+        if (msg.event === 'websocket.connection_established') {
+          const data = typeof msg.data === 'string' ? _parseJson(msg.data) : msg.data
           if (data?.socket_id && this.socket === socket) {
             this.socket.socket_id = data.socket_id
             this.is_connecting_socket.value = false

@@ -243,7 +243,8 @@ test('sendTimeout: a per-call timeout works without a client default, and timeou
 test('sendTimeout: a send that timed out before it was written never goes out after the reconnect', async () => {
   const ws = client({ sendTimeout: 10 })
   ws.setAppReady()
-  await within(ws.send('dash.index'))
+  // The first connect alone can take over 10 ms on a busy machine.
+  await within(ws.send('dash.index', {}, null, { timeout: 500 }))
   FakeWS.sockets[0].drop()
   const r = await within(ws.send('late.call').then(() => 'RESOLVED', (e) => e))
   assert.equal(r?.code, 'timeout')
@@ -261,6 +262,24 @@ test('progress: the 4th argument still takes a callback, or { progress }', async
   await within(ws.send('stream.call', {}, null, (d) => seen.push(['fn', d])))
   await within(ws.send('stream.call', {}, null, { progress: (d) => seen.push(['opt', d]), timeout: 500 }))
   assert.deepEqual(seen, [['fn', { step: 1 }], ['opt', { step: 1 }]])
+})
+
+test('a frame that is not JSON is dropped and the connection keeps working', async () => {
+  const ws = client()
+  ws.setAppReady()
+  await within(ws.send('dash.index'))
+  const warn = console.warn
+  const warned = []
+  console.warn = (...a) => warned.push(a.join(' '))
+  try {
+    // Thrown from the message listener, this used to surface as an uncaught error.
+    ws.socket.dispatchEvent(new MessageEvent('message', { data: '{"event" "cut off' }))
+    ws.socket.dispatchEvent(new MessageEvent('message', { data: 'null' }))
+  } finally {
+    console.warn = warn
+  }
+  assert.equal(warned.length, 2)
+  assert.deepEqual(await within(ws.send('dash.index')), { ok: true, via: 0 })
 })
 
 // ── Translations ────────────────────────────────────────────────────────────
