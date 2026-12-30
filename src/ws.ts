@@ -232,6 +232,9 @@ class WsClientImpl extends EventTarget implements WsClient {
   private _payloadSend = new WeakMap<object, InflightSend>()
   // sendTimeout: queued payloads whose send already timed out; never written.
   private _timedOutPayloads = new WeakSet<object>()
+  // The queue being written after a reconnect. Later sends on its channels wait
+  // for it, so messages keep their order.
+  private _flushing: { channels: Set<string | null>; done: Promise<void> } | null = null
 
   constructor(config: WsClientConfig, createRef: CreateRefFn) {
     super()
@@ -338,6 +341,9 @@ class WsClientImpl extends EventTarget implements WsClient {
       } catch {}
       this.socket = null
       this._connectPromise = null
+      // Subscriptions belonged to that socket. Drop them here as well, because a
+      // throttled call reconnects later without `force_reset`.
+      this.channels = []
     }
 
     if (this.socket && this.socket.readyState !== WebSocket.CLOSED) return this.socket
@@ -475,8 +481,9 @@ class WsClientImpl extends EventTarget implements WsClient {
             this._connectedPromise = null
             this._connectedResolve = null
             waiting?.()
-            // Proactively establish the default channel
-            this.channel()
+            // Proactively establish the default channel. When the server refuses
+            // it, the sends on it reject; there is nobody to tell here.
+            this.channel().catch(() => {})
             this._workSendQueue()
           }
           return
@@ -508,17 +515,35 @@ class WsClientImpl extends EventTarget implements WsClient {
     return (existing ?? new WebsocketChannel(channel_name, this)).establish()
   }
 
-  private async _workSendQueue(): Promise<void> {
+  private _workSendQueue(): void {
     if (!this.send_queue.length) return
     const queue = this.send_queue
     this.send_queue = []
+    const flushing = {
+      channels: new Set<string | null>(queue.map((payload) => payload.channel)),
+      done: this._writeQueued(queue, this._flushing?.done).then(() => {
+        if (this._flushing === flushing) this._flushing = null
+      }),
+    }
+    this._flushing = flushing
+  }
+
+  /** Write `queue` in order, after an earlier flush that is still under way. */
+  private async _writeQueued(queue: any[], earlier: Promise<void> | undefined): Promise<void> {
+    await earlier
     for (const payload of queue) {
       if (this._timedOutPayloads.has(payload)) continue
-      await this.channel(payload.channel)
-      if (this._timedOutPayloads.has(payload)) continue
-      this.socket?.send(JSON.stringify(payload))
-      const tracked = this._payloadSend.get(payload)
-      if (tracked) tracked.socket = this.socket
+      try {
+        await this.channel(payload.channel)
+        if (this._timedOutPayloads.has(payload)) continue
+        const tracked = this._payloadSend.get(payload)
+        if (tracked) tracked.socket = this.socket
+        this.socket?.send(JSON.stringify(payload))
+      } catch (error) {
+        // The server refused the channel: reject this send, go on with the rest.
+        const event = payload.event + ':error'
+        this.dispatchEvent(new CustomEvent(event, { detail: { event, data: error, channel: payload.channel } }))
+      }
     }
   }
 
@@ -602,10 +627,12 @@ class WsClientImpl extends EventTarget implements WsClient {
     }
     if (ctl) ctl.cancel = dropQueued
 
+    let writtenTo: WsSocket | null = null
     try {
       // Ensure the target channel is subscribed
       if (channel_name && !_isProtocolEvent(event)) {
         await this.channel(channel_name)
+        if (this._flushing?.channels.has(channel_name)) await this._flushing.done
       }
 
       // The caller gave up while the channel was being established.
@@ -613,13 +640,19 @@ class WsClientImpl extends EventTarget implements WsClient {
 
       // Send or queue
       if (this.is_opened.value && this.socket?.readyState === WebSocket.OPEN) {
-        this.socket.send(JSON.stringify(payload))
-        if (tracked) tracked.socket = this.socket
+        writtenTo = this.socket
+        if (tracked) tracked.socket = writtenTo
+        writtenTo.send(JSON.stringify(payload))
       } else {
         this.send_queue.push(payload)
+        // It goes out with the next connection, however many attempts that
+        // takes, so a failed or throttled attempt must not reject it.
+        await this.ensureConnected()
       }
 
       await this.connect()
+      // The socket closed between writing and waiting for the answer.
+      if (tracked?.lost) throw tracked.lost
       if (!this.socket) throw new Error('Socket not connected')
     } catch (error) {
       if (tracked) this._inflight.delete(tracked)
@@ -633,23 +666,29 @@ class WsClientImpl extends EventTarget implements WsClient {
       const cleanup = () => {
         this.removeEventListener(sendingevent + ':progress', handler)
         this.removeEventListener(sendingevent + ':error', handler)
+        this.removeEventListener(sendingevent + ':timeout', handler)
         this.removeEventListener(sendingevent + ':response', handler)
         if (tracked) this._inflight.delete(tracked)
       }
 
       const handler = (m: any) => {
         const msg = m.detail
+        // Subscribes carry no request id. When the server names the channel, a
+        // reply to another subscribe on this socket is not ours.
+        if (
+          event === 'websocket.subscribe' &&
+          msg.channel &&
+          msg.channel !== (data as { channel?: string }).channel &&
+          this.socket === writtenTo
+        ) return
+
         const duration = Math.round(
           (typeof performance !== 'undefined' ? performance.now() : Date.now()) -
             startTime,
         )
 
         // Success
-        if (
-          (event === 'websocket.subscribe' &&
-            msg?.data?.channel === channel_name) ||
-          msg?.event?.includes(sendingevent + ':response')
-        ) {
+        if (msg?.event?.includes(sendingevent + ':response')) {
           cleanup()
           console.log(`[ws] ${sendingevent} ${duration}ms`)
           resolve(msg.data)
@@ -675,6 +714,7 @@ class WsClientImpl extends EventTarget implements WsClient {
 
       this.addEventListener(sendingevent + ':progress', handler)
       this.addEventListener(sendingevent + ':error', handler)
+      this.addEventListener(sendingevent + ':timeout', handler)
       this.addEventListener(sendingevent + ':response', handler)
 
       // sendTimeout: stop listening once the caller has given up.
@@ -691,8 +731,6 @@ class WsClientImpl extends EventTarget implements WsClient {
           cleanup()
           reject(err)
         }
-        // The socket already closed between writing and waiting.
-        if (tracked.lost) tracked.fail(tracked.lost)
       }
     }).catch((error: any) => {
       // If the server dropped our subscription, re-establish and retry once
@@ -794,6 +832,7 @@ class WsClientImpl extends EventTarget implements WsClient {
     }
     this.channels = []
     this.send_queue = []
+    this._flushing = null
     this.is_opened.value = false
     this.is_setup.value = false
     this.is_connecting_socket.value = false

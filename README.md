@@ -156,7 +156,7 @@ const api = createApiClient({
 | `clientAsset(path)`             | `string`                | Build a backend asset URL              |
 | `cleanseUrl(url)`               | `string`                | Normalize a URL/path                   |
 | `parseError(error)`             | `never`                 | Extract error, notify, and re-throw    |
-| `parseThen(response, msg?)`     | `any`                   | Show success notification, return data |
+| `parseThen(response, msg?)`     | `void`                  | Show the response's message as a success notification |
 | `configure(partial)`            | `void`                  | Update config at runtime               |
 
 ### `createWsClient(config: WsClientConfig, createRef?): WsClient`

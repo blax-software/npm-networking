@@ -86,7 +86,11 @@ ws.send('listening.generate', {}, null, (p) => {
 - **Connection lost mid-request.** A send already written to a socket that then closes stays
   pending by default. Set `rejectOnDisconnect: true` (≥ 0.3.2) to have it reject with
   `{ message, code: 'connection_lost' }` instead. Sends still queued while disconnected are
-  unaffected — they go out after the reconnect.
+  unaffected: they wait, however many attempts the reconnect takes, then go out in the order they
+  were made and get their answer (≥ 0.5.0; before, a failed or throttled attempt rejected a send
+  that was still written later). Bound the wait with `sendTimeout`.
+- **Refused channel** (≥ 0.5.0): when the server refuses a channel, the sends queued on it reject
+  with the server's error and the rest of the queue still goes out.
 - **The reject value is `msg.data`**, not an `Error`. Read `e?.message || e?.error`.
 - **`setAppReady()` gate** — see §3. Forget it and *every* non-protocol `send()` hangs.
 - `data` must be an object. Arrays in params get comma-joined by `serializeParams`; encode
